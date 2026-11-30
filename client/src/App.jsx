@@ -1,15 +1,22 @@
 import { useEffect, useState } from 'react';
 import { createBook, deleteBook, editBook, listBooks, readStats, replaceBook } from './api/books.js';
+import { createAuthor, deleteAuthor, listAuthors } from './api/authors.js';
+import Authors from './Authors.jsx';
 import Filters from './Filters.jsx';
 import BookForm from './BookForm.jsx';
 import BookRow from './BookRow.jsx';
 import Stats from './Stats.jsx';
 
-const initialFilters = { q: '', genre: '', read: '', sort: '', order: 'asc' };
+const initialFilters = { q: '', genre: '', read: '', author: '', tag: '', sort: '', order: 'asc' };
+const pageSize = 10;
 
 export default function App() {
   const [filters, setFilters] = useState(initialFilters);
   const [books, setBooks] = useState(null);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [authors, setAuthors] = useState(null);
+  const [authorError, setAuthorError] = useState('');
   const [listError, setListError] = useState('');
 
   const [editing, setEditing] = useState(null);
@@ -24,13 +31,28 @@ export default function App() {
     const controller = new AbortController();
     setBooks(null);
     setListError('');
-    listBooks(filters, controller.signal).then((result) => {
-      if (!controller.signal.aborted) setBooks(result);
+    listBooks({ ...filters, limit: pageSize, page }, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      const lastPage = Math.max(1, Math.ceil(result.total / pageSize));
+      setTotal(result.total);
+      if (page > lastPage) setPage(lastPage);
+      else setBooks(result.books);
     }).catch((error) => {
       if (!controller.signal.aborted && error.name !== 'AbortError') setListError(error.message);
     });
     return () => controller.abort();
-  }, [filters, version]);
+  }, [filters, page, version]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setAuthorError('');
+    listAuthors(controller.signal).then((result) => {
+      if (!controller.signal.aborted) setAuthors(result);
+    }).catch((error) => {
+      if (!controller.signal.aborted && error.name !== 'AbortError') setAuthorError(error.message);
+    });
+    return () => controller.abort();
+  }, [version]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -69,11 +91,22 @@ export default function App() {
       <h1>Reading List</h1>
       <Stats data={stats} error={statsError} />
       {saveError && <p role="alert">{saveError}</p>}
-      <BookForm key={editing?.id ?? `new-${formKey}`} book={editing} busy={busy}
+      <Authors authors={authors} error={authorError} busy={busy}
+        onAdd={(fields, onSuccess) => makeChange(() => createAuthor(fields), onSuccess)}
+        onDelete={(id) => makeChange(() => deleteAuthor(id), () => {
+          if (filters.author === id) {
+            setFilters((previous) => ({ ...previous, author: '' }));
+            setPage(1);
+          }
+        })} />
+      <BookForm key={editing?.id ?? `new-${formKey}`} book={editing} authors={authors ?? []} busy={busy}
         onSubmit={submitBook} onCancel={() => { setEditing(null); setSaveError(''); }} />
       <section>
         <h2>Books</h2>
-        <Filters filters={filters} onChange={setFilters} />
+        <Filters filters={filters} authors={authors ?? []} onChange={(update) => {
+          setFilters(update);
+          setPage(1);
+        }} />
         {listError && <p role="alert">{listError}</p>}
         {!listError && books === null && <p role="status">Loading books…</p>}
         {books?.length === 0 && <p>No matching books.</p>}
@@ -87,6 +120,13 @@ export default function App() {
             ))}
           </ul>
         )}
+        <div className="actions" aria-label="Book pagination">
+          <button type="button" disabled={page === 1 || books === null}
+            onClick={() => setPage((previous) => previous - 1)}>Previous</button>
+          <span>Page {page} of {Math.max(1, Math.ceil(total / pageSize))}</span>
+          <button type="button" disabled={page * pageSize >= total || books === null}
+            onClick={() => setPage((previous) => previous + 1)}>Next</button>
+        </div>
       </section>
     </main>
   );

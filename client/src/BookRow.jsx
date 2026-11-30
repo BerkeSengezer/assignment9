@@ -11,7 +11,8 @@ export default function BookRow({ book, locked, onEdit, onPatch, onDelete }) {
   return (
     <li>
       <h3>{book.title}</h3>
-      <p>{book.author} · {book.year} · {book.genre} · {book.read ? 'Read' : 'Unread'}</p>
+      <p>{book.author?.name ?? 'Unknown author'} · {book.year} · {book.genre} · {book.read ? 'Read' : 'Unread'}</p>
+      {book.tags?.length > 0 && <p>Tags: {book.tags.join(', ')}</p>}
       <div className="actions">
         <button disabled={locked} onClick={() => onEdit(book)}>Edit</button>
         <button disabled={locked} onClick={toggleRead}>{book.read ? 'Mark unread' : 'Mark read'}</button>

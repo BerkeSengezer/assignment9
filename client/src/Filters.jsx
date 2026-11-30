@@ -1,6 +1,6 @@
 import { genres } from './genres.js';
 
-export default function Filters({ filters, onChange }) {
+export default function Filters({ filters, authors, onChange }) {
   function update(event) {
     const { name, value } = event.target;
     onChange((previous) => ({ ...previous, [name]: value }));
@@ -10,7 +10,7 @@ export default function Filters({ filters, onChange }) {
     <div className="filters">
       <label>
         Search
-        <input name="q" type="search" value={filters.q} onChange={update} placeholder="Title or author" />
+        <input name="q" type="search" value={filters.q} onChange={update} placeholder="Book title" />
       </label>
       <label>
         Genre
@@ -28,11 +28,21 @@ export default function Filters({ filters, onChange }) {
         </select>
       </label>
       <label>
+        Author
+        <select name="author" value={filters.author} onChange={update}>
+          <option value="">All authors</option>
+          {authors.map((author) => <option key={author.id} value={author.id}>{author.name}</option>)}
+        </select>
+      </label>
+      <label>
+        Tag
+        <input name="tag" value={filters.tag} onChange={update} />
+      </label>
+      <label>
         Sort
         <select name="sort" value={filters.sort} onChange={update}>
-          <option value="">Book ID</option>
+          <option value="">Date added</option>
           <option value="title">Title</option>
-          <option value="author">Author</option>
           <option value="year">Year</option>
           <option value="rating">Rating</option>
         </select>

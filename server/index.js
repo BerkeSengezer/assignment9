@@ -3,7 +3,6 @@ import cors from 'cors';
 import mongoose from 'mongoose';
 import { authorRoutes } from './authorRoutes.js';
 import { parseBookQuery } from './bookQuery.js';
-import { allBooks } from './booksStore.js';
 import { Author } from './models/Author.js';
 import { Book } from './models/Book.js';
 
@@ -96,7 +95,7 @@ app.delete('/api/books/:id', async (req, res) => {
 });
 
 app.get('/api/stats', async (req, res) => {
-  const books = await allBooks();
+  const books = await Book.find({}, 'genre read rating -_id');
   const byGenre = {};
   let read = 0;
   let rated = 0;

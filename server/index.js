@@ -2,9 +2,8 @@ import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import { authorRoutes } from './authorRoutes.js';
-import { parseBookId } from './book.js';
 import { filterBooks } from './bookQuery.js';
-import { allBooks, bookById, writeBook, removeBook } from './booksStore.js';
+import { allBooks } from './booksStore.js';
 import { Author } from './models/Author.js';
 import { Book } from './models/Book.js';
 
@@ -20,11 +19,22 @@ function sendError(res, status, error) {
 }
 
 app.param('id', (req, res, next, rawId) => {
-  const id = parseBookId(rawId);
-  if (id === null) return sendError(res, 400, 'id must be a positive integer');
-  req.bookId = id;
+  if (!mongoose.isObjectIdOrHexString(rawId)) return sendError(res, 400, 'Invalid book ID');
   next();
 });
+
+const bookFields = ['title', 'author', 'year', 'genre', 'read', 'rating', 'tags'];
+const authorSelection = { path: 'author', select: 'name' };
+
+function readBookFields(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  return Object.fromEntries(bookFields.filter((field) => Object.hasOwn(body, field))
+    .map((field) => [field, body[field]]));
+}
+
+async function authorExists(id) {
+  return mongoose.isObjectIdOrHexString(id) && Boolean(await Author.exists({ _id: id }));
+}
 
 app.get('/api/books', async (req, res) => {
   const result = filterBooks(await allBooks(), req.query);
@@ -33,31 +43,47 @@ app.get('/api/books', async (req, res) => {
 });
 
 app.get('/api/books/:id', async (req, res) => {
-  const book = await bookById(req.bookId);
+  const book = await Book.findById(req.params.id).populate(authorSelection);
   if (!book) return sendError(res, 404, 'Book not found');
   return res.json(book);
 });
 
 app.post('/api/books', async (req, res) => {
-  const result = await writeBook(null, req.body);
-  if (result.error) return sendError(res, result.status, result.error);
-  return res.status(201).location(`/api/books/${result.book.id}`).json(result.book);
+  const fields = readBookFields(req.body);
+  if (!fields) return sendError(res, 400, 'Send a JSON object containing book fields');
+  if (!await authorExists(fields.author)) return sendError(res, 400, 'Choose an existing author');
+  const book = await Book.create(fields);
+  await book.populate(authorSelection);
+  return res.status(201).location(`/api/books/${book.id}`).json(book);
 });
 
-app.put('/api/books/:id', async (req, res) => {
-  const result = await writeBook(req.bookId, req.body);
-  if (result.error) return sendError(res, result.status, result.error);
-  return res.json(result.book);
-});
+async function updateBook(req, res) {
+  const fields = readBookFields(req.body);
+  if (!fields) return sendError(res, 400, 'Send a JSON object containing book fields');
+  const book = await Book.findById(req.params.id);
+  if (!book) return sendError(res, 404, 'Book not found');
 
-app.patch('/api/books/:id', async (req, res) => {
-  const result = await writeBook(req.bookId, req.body, true);
-  if (result.error) return sendError(res, result.status, result.error);
-  return res.json(result.book);
-});
+  if (req.method === 'PUT' || Object.hasOwn(fields, 'author')) {
+    if (!await authorExists(fields.author)) return sendError(res, 400, 'Choose an existing author');
+  }
+  if (req.method === 'PUT') {
+    const replacement = new Book(fields);
+    await replacement.validate();
+    book.set(Object.fromEntries(bookFields.map((field) => [field, replacement.get(field)])));
+  } else {
+    book.set(fields);
+  }
+  await book.save();
+  await book.populate(authorSelection);
+  return res.json(book);
+}
+
+app.put('/api/books/:id', updateBook);
+app.patch('/api/books/:id', updateBook);
 
 app.delete('/api/books/:id', async (req, res) => {
-  if (!await removeBook(req.bookId)) return sendError(res, 404, 'Book not found');
+  const { deletedCount } = await Book.deleteOne({ _id: req.params.id });
+  if (deletedCount === 0) return sendError(res, 404, 'Book not found');
   return res.status(204).end();
 });
 

@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
+import { authorRoutes } from './authorRoutes.js';
 import { parseBookId } from './book.js';
 import { filterBooks } from './bookQuery.js';
 import { allBooks, bookById, writeBook, removeBook } from './booksStore.js';
@@ -12,6 +13,7 @@ const port = process.env.PORT ?? 3000;
 const mongoUri = process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/readinglist';
 app.use(cors({ origin: process.env.CLIENT_ORIGIN ?? 'http://localhost:5173' }));
 app.use(express.json());
+app.use('/api/authors', authorRoutes);
 
 function sendError(res, status, error) {
   return res.status(status).json({ error });
@@ -87,9 +89,15 @@ app.get('/api/crash', async () => {
 app.use('/api', (req, res) => sendError(res, 404, 'Not found'));
 
 app.use((error, req, res, next) => {
-  console.error(error);
   if (res.headersSent) return next(error);
   if (error.type === 'entity.parse.failed') return sendError(res, 400, 'Malformed JSON request body');
+  if (error instanceof mongoose.Error.ValidationError) {
+    const details = Object.values(error.errors).map((fieldError) => fieldError.message);
+    return res.status(400).json({ error: 'Validation failed', details });
+  }
+  if (error instanceof mongoose.Error.CastError) return sendError(res, 400, 'Invalid field value');
+  if (error.code === 11000) return sendError(res, 409, 'A record with those values already exists');
+  console.error(error);
   return sendError(res, 500, 'Something went wrong');
 });
 

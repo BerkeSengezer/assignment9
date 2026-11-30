@@ -1,42 +1,41 @@
-import { genres, parseBookId } from './book.js';
+import mongoose from 'mongoose';
+import { genres } from './genres.js';
 
-const sortFields = ['title', 'author', 'year', 'rating'];
+const sortFields = ['title', 'year', 'rating', 'createdAt'];
+const queryFields = ['genre', 'read', 'author', 'tag', 'q', 'sort', 'order', 'limit', 'page'];
 
-export function filterBooks(books, query) {
-  for (const name of Object.keys(query)) {
-    if (typeof query[name] !== 'string') return { error: `Use ${name} only once` };
+export function parseBookQuery(query) {
+  for (const [name, value] of Object.entries(query)) {
+    if (!queryFields.includes(name)) return { error: `Unknown parameter: ${name}` };
+    if (typeof value !== 'string') return { error: `Use ${name} only once` };
   }
 
-  const { genre, read, q = '', sort, order = 'asc', limit = '50', page = '1' } = query;
+  const { genre, read, author, tag, q = '', sort = 'createdAt', order = 'asc', limit = '10', page = '1' } = query;
   if (genre !== undefined && !genres.includes(genre)) return { error: 'Choose a supported genre' };
   if (read !== undefined && !['true', 'false'].includes(read)) return { error: 'read must be true or false' };
-  if (sort !== undefined && !sortFields.includes(sort)) return { error: 'sort must be title, author, year, or rating' };
+  if (author !== undefined && !mongoose.isObjectIdOrHexString(author)) return { error: 'Invalid author ID' };
+  if (!sortFields.includes(sort)) return { error: 'sort must be title, year, rating, or createdAt' };
   if (!['asc', 'desc'].includes(order)) return { error: 'order must be asc or desc' };
 
-  const size = parseBookId(limit);
-  const pageNumber = parseBookId(page);
-  if (size === null || size > 50) return { error: 'limit must be an integer from 1 to 50' };
-  if (pageNumber === null) return { error: 'page must be a positive integer' };
+  const size = Number(limit);
+  const pageNumber = Number(page);
+  const skip = (pageNumber - 1) * size;
+  if (!/^\d+$/.test(limit) || size < 1 || size > 50) return { error: 'limit must be an integer from 1 to 50' };
+  if (!/^\d+$/.test(page) || !Number.isSafeInteger(pageNumber) || pageNumber < 1 || !Number.isSafeInteger(skip)) {
+    return { error: 'page must be a positive integer within the supported range' };
+  }
 
-  const search = q.trim().toLowerCase();
-  const matching = books.filter((book) => {
-    if (genre !== undefined && book.genre !== genre) return false;
-    if (read !== undefined && book.read !== (read === 'true')) return false;
-    return book.title.toLowerCase().includes(search) || book.author.toLowerCase().includes(search);
-  });
+  const filter = {};
+  if (genre !== undefined) filter.genre = genre;
+  if (read !== undefined) filter.read = read === 'true';
+  if (author !== undefined) filter.author = author;
+  if (tag !== undefined) {
+    const normalizedTag = tag.trim().toLowerCase();
+    if (normalizedTag.length < 1 || normalizedTag.length > 20) return { error: 'tag must have 1 to 20 characters' };
+    filter.tags = normalizedTag;
+  }
+  const search = q.trim();
+  if (search) filter.title = new RegExp(RegExp.escape(search), 'i');
 
-  const field = sort ?? 'id';
-  const direction = order === 'asc' ? 1 : -1;
-  matching.sort((left, right) => {
-    if (field === 'rating') {
-      if (left.rating === null) return right.rating === null ? 0 : 1;
-      if (right.rating === null) return -1;
-    }
-    const a = left[field];
-    const b = right[field];
-    return direction * (typeof a === 'string' ? a.localeCompare(b) : a - b);
-  });
-
-  const start = (pageNumber - 1) * size;
-  return { books: matching.slice(start, start + size) };
+  return { filter, sort: { [sort]: order === 'asc' ? 1 : -1, _id: 1 }, size, skip };
 }

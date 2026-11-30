@@ -25,6 +25,8 @@ Open http://localhost:5173. The server uses port 3000 by default. Set `PORT` to 
 
 ## Project files
 
+The book list uses MongoDB sorting. When sorted by rating, unrated books come first in ascending order and last in descending order because MongoDB compares null below numeric values.
+
 - `server/index.js` registers Express routes, CORS and error middleware.
 - `server/book.js` validates book input and route IDs.
 - `server/booksStore.js` owns the initial books, ID generation, and asynchronous reads and writes.

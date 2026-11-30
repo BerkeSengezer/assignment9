@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import { authorRoutes } from './authorRoutes.js';
-import { filterBooks } from './bookQuery.js';
+import { parseBookQuery } from './bookQuery.js';
 import { allBooks } from './booksStore.js';
 import { Author } from './models/Author.js';
 import { Book } from './models/Book.js';
@@ -10,7 +10,10 @@ import { Book } from './models/Book.js';
 const app = express();
 const port = process.env.PORT ?? 3000;
 const mongoUri = process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/readinglist';
-app.use(cors({ origin: process.env.CLIENT_ORIGIN ?? 'http://localhost:5173' }));
+app.use(cors({
+  origin: process.env.CLIENT_ORIGIN ?? 'http://localhost:5173',
+  exposedHeaders: ['X-Total-Count']
+}));
 app.use(express.json());
 app.use('/api/authors', authorRoutes);
 
@@ -37,9 +40,14 @@ async function authorExists(id) {
 }
 
 app.get('/api/books', async (req, res) => {
-  const result = filterBooks(await allBooks(), req.query);
+  const result = parseBookQuery(req.query);
   if (result.error) return sendError(res, 400, result.error);
-  return res.json(result.books);
+  const { filter, sort, size, skip } = result;
+  const [books, total] = await Promise.all([
+    Book.find(filter).sort(sort).skip(skip).limit(size).populate(authorSelection),
+    Book.countDocuments(filter)
+  ]);
+  return res.set('X-Total-Count', String(total)).json(books);
 });
 
 app.get('/api/books/:id', async (req, res) => {

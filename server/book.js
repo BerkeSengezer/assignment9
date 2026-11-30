@@ -1,4 +1,6 @@
-export const genres = ['fiction', 'non-fiction', 'science', 'history', 'fantasy', 'other'];
+import { genres } from './genres.js';
+
+export { genres };
 
 export function parseBookId(value) {
   const id = Number(value);

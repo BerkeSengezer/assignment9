@@ -9,6 +9,7 @@ Use Node.js 24 LTS. Open two terminals in the project directory.
 ```sh
 cd server
 npm ci
+cp .env.example .env
 npm start
 ```
 

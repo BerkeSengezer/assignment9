@@ -7,6 +7,7 @@ A small React app for keeping track of books, backed by an Express 5 API. The se
 Use Node.js 24 LTS. Open two terminals in the project directory.
 
 ```sh
+docker compose up -d
 cd server
 npm ci
 cp .env.example .env

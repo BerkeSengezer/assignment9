@@ -1,11 +1,15 @@
 import express from 'express';
 import cors from 'cors';
+import mongoose from 'mongoose';
 import { parseBookId } from './book.js';
 import { filterBooks } from './bookQuery.js';
 import { allBooks, bookById, writeBook, removeBook } from './booksStore.js';
+import { Author } from './models/Author.js';
+import { Book } from './models/Book.js';
 
 const app = express();
 const port = process.env.PORT ?? 3000;
+const mongoUri = process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/readinglist';
 app.use(cors({ origin: process.env.CLIENT_ORIGIN ?? 'http://localhost:5173' }));
 app.use(express.json());
 
@@ -89,4 +93,12 @@ app.use((error, req, res, next) => {
   return sendError(res, 500, 'Something went wrong');
 });
 
-app.listen(port, () => console.log(`Reading List API listening on ${port}`));
+try {
+  await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 3000 });
+  await Promise.all([Author.init(), Book.init()]);
+  app.listen(port, () => console.log(`Reading List API listening on ${port}`));
+} catch (error) {
+  console.error('Unable to start the Reading List API because MongoDB setup failed:', error.message);
+  process.exitCode = 1;
+  await mongoose.disconnect();
+}

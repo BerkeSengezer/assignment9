@@ -52,7 +52,7 @@ Books from the earlier assignment have no assigned owner and are hidden until as
 
 1. **Order.** I moved CORS after authentication in a temporary copy. A protected `OPTIONS /api/books` request received 401 with no CORS headers because preflight carries the header name it wants to use, rather than an actual bearer token. The browser UI reported “Failed to fetch” in this copy, where the public login response also lacked CORS headers.
 2. **Hashing.** On this Mac one bcrypt hash took 48 ms at cost 10 and 762 ms at cost 14. That is about 16 times more work per guess, and the server also pays more for each real password check. A plain SHA-256 hash is designed to be fast and gives much less resistance to offline password guessing.
-3. **Tampering.** A test token with a modified signature returned 401. Changing a claim in the payload would likewise invalidate the signature because HS256 covers both the header and payload. Decoding a token just reads its claims, so claims from decoding alone are untrusted.
+3. **Tampering.** I changed a local test token’s role from `user` to `admin` and kept the original signature. The API returned 401 because HS256 verification covers the payload, and the original signature no longer matched. In the same test, `jwt.decode` returned the changed role because it reads claims without checking the signature.
 4. **Status codes.** A request to `/api/me` without a token gets 401 because identity is missing. A logged-in reader deleting an author gets 403 because the action requires a privileged role. A book from another account gets the same 404 as a missing book so readers cannot tell those cases apart.
 5. **Login messages.** Wrong passwords and unknown addresses returned the same 401 body and Bearer challenge. Five curl timings for each had the same median of 191 ms, with observations ranging from 190 to 192 ms in both cases. The database hit versus miss can still affect timings, and a local sample this small cannot rule out a measurable difference.
 6. **Logout.** After logging out in the browser, replaying the earlier test token still returned 200 from `/api/me`. Logout clears the client session, while the server validates an independently signed token until its expiry. Immediate revocation would need server-side state, such as a denylist checked during authentication.
@@ -68,7 +68,7 @@ Books from the earlier assignment have no assigned owner and are hidden until as
 
 ## Test evidence
 
-The application was tested against a separate local MongoDB 8 instance. The browser returned to the requested books URL after login, kept the reader signed in after a reload, and returned to login after logout. The browser request log on the server showed `OPTIONS /api/books?order=asc&limit=10&page=1` returning 204 before the books GET returned 200. The matching curl preflight below shows the allowed origin, methods and Authorization header.
+The application was tested against a separate local MongoDB 8 instance. The browser returned to the requested books URL after login, kept the reader signed in after a reload, and returned to login after logout. During browser login, the server recorded `OPTIONS /api/books?order=asc&limit=10&page=1` returning 204 before the books GET returned 200. The preflight asked to use the `authorization` header on a GET from `http://localhost:5173`. Repeating that preflight with curl confirmed `Access-Control-Allow-Origin: http://localhost:5173`, `Access-Control-Allow-Headers: authorization`, and `Access-Control-Allow-Methods` including GET. Those headers let the browser send the subsequent GET with its Bearer token.
 
 ### MongoDB shell
 
@@ -524,4 +524,23 @@ Connection: keep-alive
 Keep-Alive: timeout=5
 
 {"email":"reader1@example.com","role":"user","createdAt":"2026-12-07T10:44:08.980Z","updatedAt":"2026-12-07T10:44:08.980Z","id":"6b168df84d8ae3d5289b3689"}
+```
+
+#### Modified role with the original signature
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 20:23:48 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
 ```

@@ -1,21 +1,29 @@
 # Reading List
 
-A React app with an Express API and a MongoDB database. Books store their tags and reference an author. The API populates that reference when returning a book.
+A React app with an Express API and MongoDB. Each reader has a private book list and their own statistics. Signed-in readers can add authors, and administrators can edit or remove them.
 
 ## Run locally
 
-Use Node.js 24 LTS, npm and Docker Compose. From the repository root, start MongoDB. The volume declared in `compose.yaml` stores the database between container restarts.
+Use Node.js 24 LTS, npm and Docker Compose. From the repository root:
 
 ```sh
 docker compose up -d
 cd server
 npm ci
 cp .env.example .env
+node --input-type=module -e "import { randomBytes } from 'node:crypto'; console.log(randomBytes(32).toString('hex'))"
+```
+
+Put the generated secret in `server/.env` as `JWT_SECRET`. Set `SEED_PASSWORD` before running `npm run seed`. That command replaces users, authors and books in the configured database, so use it with a development database. It creates `reader1@example.com`, `reader2@example.com` and `admin@example.com`, all using the seed password.
+
+```sh
 npm run seed
 npm start
 ```
 
-The seed command clears the books and authors collections in the configured database and loads sample data. Use it with a development database. In another terminal run:
+To add or update an administrator separately, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` and run `npm run seed-admin` from the server directory. The demo seed replaces these accounts too if you run it again.
+
+In another terminal:
 
 ```sh
 cd client
@@ -24,191 +32,323 @@ cp .env.example .env
 npm run dev
 ```
 
-Open http://localhost:5173. Configure the API port, allowed origin and database URI in `server/.env`. If the API port changes, update `VITE_API_URL` in `client/.env` and restart Vite. Use `npm run dev` in the server directory for watch mode.
+The client runs at `http://localhost:5173`, the API at port 3000 and MongoDB at port 27017 by default. The server reads `PORT`, `CLIENT_ORIGIN`, `MONGODB_URI`, `JWT_SECRET` and `JWT_EXPIRES_IN` from its environment. Keep `CLIENT_ORIGIN` in sync with Vite and `VITE_API_URL` in sync with the API port. JWTs last one hour by default.
 
-## Book list and pagination
+Books from the earlier assignment have no assigned owner and are hidden until assigned to a user. The server synchronizes the book index so the old global title-and-author constraint gives way to the owner-scoped constraint.
 
-`GET /api/books` accepts `genre`, `read`, `author`, `tag`, `q`, `sort`, `order`, `limit` and `page`. The response is an array and `X-Total-Count` reports the number of matches before paging. When sorting by rating, unrated books appear first in ascending order and last in descending order because MongoDB compares null below numbers.
+## Files and middleware
+
+- `server/index.js` starts the API, mounts the routes and handles book requests and errors. `authRoutes.js` handles registration and login. `authorRoutes.js` registers the shared author routes.
+- `server/models` holds the Mongoose schemas and JSON transform. `middleware.js` contains logging, ID validation and access checks.
+- `client/src/api` is the network layer. `AuthContext.jsx` holds the session, and `ProtectedRoute.jsx` controls access to the app.
+
+1. The logger goes first so it can record status and duration even for rejected requests.
+2. CORS handles browser preflight before authentication. The JSON parser makes request bodies available to the handlers.
+3. Public login and registration routes are registered before prefix guards. The guards load the signed-in user for all protected resources.
+4. Route middleware checks the admin role where required, then validates the ID before querying MongoDB.
+5. The API fallback handles unmatched requests. The final error middleware handles parsing, validation, duplicate keys and unexpected failures.
 
 ## Reasoning
 
-- **Persistence.** MongoDB stores the data under `/data/db`, which Compose maps to the named volume. A server restart leaves the database alone, and a normal Compose stop and start should keep the volume. Removing the volume with `docker compose down -v` discards those data files. Restarting the API during the native MongoDB test kept all eight books. The Docker Compose sequence was not run.
-- **Uniqueness.** MongoDB enforces the compound index when a write reaches the database. A duplicate title and author produced a MongoServerError with code 11000 in a scratch script and HTTP 409 through the API. The error middleware maps database code `11000` to that response.
-- **Update validators.** In a scratch script, the default update stored the future year 2027. Adding `runValidators: true` returned ValidationError. Using find, change and save lets the book schema check the merged document, including the relationship between `read` and `rating`.
-- **Invalid and missing IDs.** A malformed ID cannot be cast to an ObjectId. The route rejects it with 400 before querying. A valid ID can be queried, but if Mongoose returns no document the API sends 404.
-- **Embedding and references.** Tags are small strings that are read with their book, so storing them on the book keeps reads simple. Authors can be shared by multiple books and have their own resource. Tags would be candidates for references if they gained independent metadata and needed to be managed centrally.
-- **Integrity and population.** The author route checks for books before deleting an author. Deleting a referenced author directly in the test database returned a book with `author: null` on the next API read. Mongoose debug output for a populated page showed `books.find` and `authors.find`, with one batched query for the authors. The pagination endpoint also runs a separate count.
-- **Configuration.** The committed example file uses a local MongoDB URI without a password, and the server and seed script include the same local default. A different URI goes in the ignored `server/.env` file or in the hosting environment under `MONGODB_URI`.
+1. **Order.** I moved CORS after authentication in a temporary copy. A protected `OPTIONS /api/books` request received 401 with no CORS headers because preflight carries the header name it wants to use, rather than an actual bearer token. The browser UI reported “Failed to fetch” in this copy, where the public login response also lacked CORS headers.
+2. **Hashing.** On this Mac one bcrypt hash took 48 ms at cost 10 and 762 ms at cost 14. That is about 16 times more work per guess, and the server also pays more for each real password check. A plain SHA-256 hash is designed to be fast and gives much less resistance to offline password guessing.
+3. **Tampering.** A test token with a modified signature returned 401. Changing a claim in the payload would likewise invalidate the signature because HS256 covers both the header and payload. Decoding a token just reads its claims, so claims from decoding alone are untrusted.
+4. **Status codes.** A request to `/api/me` without a token gets 401 because identity is missing. A logged-in reader deleting an author gets 403 because the action requires a privileged role. A book from another account gets the same 404 as a missing book so readers cannot tell those cases apart.
+5. **Login messages.** Wrong passwords and unknown addresses returned the same 401 body and Bearer challenge. Five curl timings for each had the same median of 191 ms, with observations ranging from 190 to 192 ms in both cases. The database hit versus miss can still affect timings, and a local sample this small cannot rule out a measurable difference.
+6. **Logout.** After logging out in the browser, replaying the earlier test token still returned 200 from `/api/me`. Logout clears the client session, while the server validates an independently signed token until its expiry. Immediate revocation would need server-side state, such as a denylist checked during authentication.
+7. **Token storage.** The token and user are saved in local storage so a reload restores the session. Script execution through XSS could expose the token. An HttpOnly cookie limits direct JavaScript access, and because the browser attaches cookies automatically, the app would need to address CSRF.
 
 ## Self-study
 
-- The compound index uses collation strength 2 to compare title casing. The test creates a book and tries the same title with different casing for the same author. [MongoDB case-insensitive indexes](https://www.mongodb.com/docs/manual/core/index-case-insensitive/)
-- The route uses `isObjectIdOrHexString` to require a 24-character hex string from the URL. `isValidObjectId` answers whether Mongoose can cast the value and accepts additional input types. [Mongoose API](https://mongoosejs.com/docs/api/mongoose.html)
-- The HTTP routes return Mongoose documents so the shared JSON transform can expose `id`. A lean query returns plain objects and skips document behavior, so a lean API response would need to shape those fields separately. [Mongoose lean guide](https://mongoosejs.com/docs/tutorials/lean.html)
-- Statistics project only the fields they need and calculate the counts in JavaScript. An aggregation pipeline could move the grouping and averaging into MongoDB for larger collections.
+- bcrypt only uses the first 72 bytes. Unicode characters can occupy several UTF-8 bytes, so registration checks `Buffer.byteLength(password)` separately from the minimum length. Login compares against a dummy hash at the same cost when the account does not exist. [bcrypt documentation](https://github.com/kelektiv/node.bcrypt.js)
+- `randomBytes(32)` produces 32 random bytes. Hex encoding gives an environment-friendly secret with 64 characters. [Node.js crypto documentation](https://nodejs.org/api/crypto.html#cryptorandombytessize-callback)
+- Verification allows only HS256. Invalid signatures and malformed tokens produce `JsonWebTokenError`, and expiry produces `TokenExpiredError`. The short-lived token in the test came from a second server with `JWT_EXPIRES_IN=1s`. [jsonwebtoken documentation](https://github.com/auth0/node-jsonwebtoken)
+- `WWW-Authenticate: Bearer` tells a client which authentication scheme it can use after a 401. [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750#section-3)
+- A refresh token is a separate credential used to obtain a new access token. This app has a single access token and requires sign-in after expiry. [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-1.5)
 
-## Testing evidence
+## Test evidence
 
-The HTTP requests below were captured against a temporary native MongoDB 8 instance and the Express server. The shown ports and ObjectIds come from that run.
+The application was tested against a separate local MongoDB 8 instance. The browser returned to the requested books URL after login, kept the reader signed in after a reload, and returned to login after logout. The browser request log on the server showed `OPTIONS /api/books?order=asc&limit=10&page=1` returning 204 before the books GET returned 200. The matching curl preflight below shows the allowed origin, methods and Authorization header.
 
-### Combined list filters
+### MongoDB shell
 
-```text
-$ curl --include --silent --show-error -X GET 'http://127.0.0.1:53216/api/books?genre=fiction&read=true&limit=2'
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-X-Total-Count: 1
-Content-Type: application/json; charset=utf-8
-Content-Length: 273
-ETag: W/"111-kUzOdGppTDWrz8DqCEONdBysuRY"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
+The shell was run against the local test instance. The password hash is redacted. A user document stores `passwordHash` and no plaintext password. A book stores `owner` and `author` as ObjectId references.
 
-[{"title":"Frankenstein","author":{"name":"Mary Shelley","id":"6b0de5cc4c640bc27982b94a"},"year":1818,"genre":"fiction","read":true,"rating":4,"tags":["classic"],"createdAt":"2026-11-30T21:08:28.117Z","updatedAt":"2026-11-30T21:08:28.117Z","id":"6b0de5cc4c640bc27982b94e"}]
+```js
+{
+  _id: ObjectId('6b168df84d8ae3d5289b368b'),
+  email: 'admin@example.com',
+  passwordHash: '$2b$12$[redacted]',
+  role: 'admin',
+  createdAt: ISODate('2026-12-07T10:44:08.981Z'),
+  updatedAt: ISODate('2026-12-07T10:44:08.981Z'),
+  __v: 0
+}
+{
+  _id: ObjectId('6b168df84d8ae3d5289b3690'),
+  owner: ObjectId('6b168df84d8ae3d5289b3689'),
+  title: 'Frankenstein',
+  author: ObjectId('6b168df84d8ae3d5289b368c'),
+  year: 1818,
+  genre: 'fiction',
+  read: true,
+  rating: 4,
+  tags: [
+    'classic'
+  ],
+  __v: 0,
+  createdAt: ISODate('2026-12-07T10:44:08.984Z'),
+  updatedAt: ISODate('2026-12-07T10:44:08.984Z')
+}
+
 ```
 
-### Book with populated author
+### HTTP responses
 
-```text
-$ curl --include --silent --show-error -X GET http://127.0.0.1:53216/api/books/6b0de5cc4c640bc27982b94e
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 271
-ETag: W/"10f-zeYPeJfofUuZ9pgyKkI2mMKdV+k"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
+Login response bodies have their bearer tokens redacted.
 
-{"title":"Frankenstein","author":{"name":"Mary Shelley","id":"6b0de5cc4c640bc27982b94a"},"year":1818,"genre":"fiction","read":true,"rating":4,"tags":["classic"],"createdAt":"2026-11-30T21:08:28.117Z","updatedAt":"2026-11-30T21:08:28.117Z","id":"6b0de5cc4c640bc27982b94e"}
-```
+#### Registration
 
-### Statistics before adding a book
-
-```text
-$ curl --include --silent --show-error -X GET http://127.0.0.1:53216/api/stats
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 99
-ETag: W/"63-2vCLMNaztEVebZGZhH4D935bNRE"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"total":8,"read":2,"unread":6,"averageRating":4.5,"byGenre":{"fiction":4,"fantasy":2,"science":2}}
-```
-
-### Create a book
-
-```text
-$ curl --include --silent --show-error -X POST -H 'Content-Type: application/json' --data '{"title":"Mathilda","author":"6b0de5cc4c640bc27982b94a","year":1959,"genre":"fiction"}' http://127.0.0.1:53216/api/books
+```http
 HTTP/1.1 201 Created
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
 Access-Control-Expose-Headers: X-Total-Count
-Location: /api/books/6b0de5ccfabf63d3b888964c
 Content-Type: application/json; charset=utf-8
-Content-Length: 262
-ETag: W/"106-jSPO1lPAXbqWLvlDWzzCWfEUzSI"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Content-Length: 151
+ETag: W/"97-v9Rm8dIka3rkskHTpiQJ72e3sUg"
+Date: Mon, 07 Dec 2026 10:44:43 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"title":"Mathilda","author":{"name":"Mary Shelley","id":"6b0de5cc4c640bc27982b94a"},"year":1959,"genre":"fiction","read":false,"rating":null,"tags":[],"createdAt":"2026-11-30T21:08:28.406Z","updatedAt":"2026-11-30T21:08:28.406Z","id":"6b0de5ccfabf63d3b888964c"}
+{"email":"new@example.com","role":"user","createdAt":"2026-12-07T10:44:43.425Z","updatedAt":"2026-12-07T10:44:43.425Z","id":"6b168e1bf1b8a1d98ee5213d"}
 ```
 
-### Statistics after adding a book
+#### Registration with an admin role in the body
 
-```text
-$ curl --include --silent --show-error -X GET http://127.0.0.1:53216/api/stats
+```http
+HTTP/1.1 201 Created
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 156
+ETag: W/"9c-TU9yW0XcaGbuvklTzukqVEtp8vY"
+Date: Mon, 07 Dec 2026 10:44:43 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"email":"new-role@example.com","role":"user","createdAt":"2026-12-07T10:44:43.624Z","updatedAt":"2026-12-07T10:44:43.624Z","id":"6b168e1bf1b8a1d98ee5213e"}
+```
+
+#### Duplicate email
+
+```http
+HTTP/1.1 409 Conflict
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 39
+ETag: W/"27-Nu42EHCma67NuR3q8UmQ1ieWUJ4"
+Date: Mon, 07 Dec 2026 10:44:43 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Email is already registered"}
+```
+
+#### Invalid registration
+
+```http
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 39
+ETag: W/"27-7wBqbEJA8Gs1lohhZDpHVb4Lplw"
+Date: Mon, 07 Dec 2026 10:44:43 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Enter a valid email address"}
+```
+
+#### Login
+
+```http
 HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
 Access-Control-Expose-Headers: X-Total-Count
 Content-Type: application/json; charset=utf-8
-Content-Length: 99
-ETag: W/"63-idcP8EOU518sp3n3Vlmt7X3bi5c"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Content-Length: 366
+ETag: W/"16e-fPKrKjbL1hOVkzrJ0RbKT/T6X4U"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"total":9,"read":2,"unread":7,"averageRating":4.5,"byGenre":{"fiction":5,"fantasy":2,"science":2}}
+{"token":"[redacted]","user":{"email":"reader1@example.com","role":"user","createdAt":"2026-12-07T10:44:08.980Z","updatedAt":"2026-12-07T10:44:08.980Z","id":"6b168df84d8ae3d5289b3689"}}
 ```
 
-### Invalid book fields
+#### Second reader login
 
-```text
-$ curl --include --silent --show-error -X POST -H 'Content-Type: application/json' --data '{"title":"","author":"6b0de5cc4c640bc27982b94a","year":999,"genre":"fiction"}' http://127.0.0.1:53216/api/books
-HTTP/1.1 400 Bad Request
+```http
+HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
 Access-Control-Expose-Headers: X-Total-Count
 Content-Type: application/json; charset=utf-8
-Content-Length: 132
-ETag: W/"84-8xzHsujOhHyczFjF95aitIXlznQ"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Content-Length: 366
+ETag: W/"16e-rb6oMJLdH1JV9a+CBCif1ZTM7Pw"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"Validation failed","details":["Path `title` is required.","Path `year` (999) is less than minimum allowed value (1000)."]}
+{"token":"[redacted]","user":{"email":"reader2@example.com","role":"user","createdAt":"2026-12-07T10:44:08.981Z","updatedAt":"2026-12-07T10:44:08.981Z","id":"6b168df84d8ae3d5289b368a"}}
 ```
 
-### Rating an unread book
+#### Administrator login
 
-```text
-$ curl --include --silent --show-error -X PATCH -H 'Content-Type: application/json' --data '{"rating":5}' http://127.0.0.1:53216/api/books/6b0de5ccfabf63d3b888964c
-HTTP/1.1 400 Bad Request
+```http
+HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
 Access-Control-Expose-Headers: X-Total-Count
 Content-Type: application/json; charset=utf-8
-Content-Length: 116
-ETag: W/"74-Z3Dsj/XGSClKuhTT6Z9pO3RndNA"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Content-Length: 366
+ETag: W/"16e-9+4Febty4R6Ygx1chpfR2qwS/h4"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"Validation failed","details":["Rating must be an integer from 1 to 5 and is only allowed for read books"]}
+{"token":"[redacted]","user":{"email":"admin@example.com","role":"admin","createdAt":"2026-12-07T10:44:08.981Z","updatedAt":"2026-12-07T10:44:08.981Z","id":"6b168df84d8ae3d5289b368b"}}
 ```
 
-### Malformed book ID
+#### Wrong password
 
-```text
-$ curl --include --silent --show-error -X GET http://127.0.0.1:53216/api/books/not-an-id
-HTTP/1.1 400 Bad Request
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 37
+ETag: W/"25-3YG4LRpklFolV4uVOnUIRm2hZA0"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Invalid email or password"}
+```
+
+#### Unknown email
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 37
+ETag: W/"25-3YG4LRpklFolV4uVOnUIRm2hZA0"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Invalid email or password"}
+```
+
+#### Current user
+
+```http
+HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
 Access-Control-Expose-Headers: X-Total-Count
 Content-Type: application/json; charset=utf-8
-Content-Length: 27
-ETag: W/"1b-b8Y5Y6vo6qbQane07iHn5KJzZdY"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Content-Length: 155
+ETag: W/"9b-QKxxYeYNbttDmclVRyWIYM8jevE"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"Invalid book ID"}
+{"email":"reader1@example.com","role":"user","createdAt":"2026-12-07T10:44:08.980Z","updatedAt":"2026-12-07T10:44:08.980Z","id":"6b168df84d8ae3d5289b3689"}
 ```
 
-### Valid but missing book ID
+#### Missing token
 
-```text
-$ curl --include --silent --show-error -X GET http://127.0.0.1:53216/api/books/000000000000000000000000
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+#### Modified signature
+
+```http
+HTTP/1.1 401 Unauthorized
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Authentication required"}
+```
+
+#### First reader books
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+X-Total-Count: 3
+Content-Type: application/json; charset=utf-8
+Content-Length: 923
+ETag: W/"39b-eahVQOYbbuC3JCcCXVPrl0VhsQk"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+[{"owner":"6b168df84d8ae3d5289b3689","title":"Frankenstein","author":{"name":"Mary Shelley","id":"6b168df84d8ae3d5289b368c"},"year":1818,"genre":"fiction","read":true,"rating":4,"tags":["classic"],"createdAt":"2026-12-07T10:44:08.984Z","updatedAt":"2026-12-07T10:44:08.984Z","id":"6b168df84d8ae3d5289b3690"},{"owner":"6b168df84d8ae3d5289b3689","title":"The Last Man","author":{"name":"Mary Shelley","id":"6b168df84d8ae3d5289b368c"},"year":1826,"genre":"fiction","read":false,"rating":null,"tags":[],"createdAt":"2026-12-07T10:44:08.985Z","updatedAt":"2026-12-07T10:44:08.985Z","id":"6b168df84d8ae3d5289b3691"},{"owner":"6b168df84d8ae3d5289b3689","title":"The Hobbit","author":{"name":"J.R.R. Tolkien","id":"6b168df84d8ae3d5289b368d"},"year":1937,"genre":"fantasy","read":false,"rating":null,"tags":["adventure"],"createdAt":"2026-12-07T10:44:08.985Z","updatedAt":"2026-12-07T10:44:08.985Z","id":"6b168df84d8ae3d5289b3692"}]
+```
+
+#### Another reader’s book
+
+```http
 HTTP/1.1 404 Not Found
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
@@ -217,55 +357,71 @@ Access-Control-Expose-Headers: X-Total-Count
 Content-Type: application/json; charset=utf-8
 Content-Length: 26
 ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Date: Mon, 07 Dec 2026 10:44:44 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
 {"error":"Book not found"}
 ```
 
-### Missing author reference
+#### Shared authors
 
-```text
-$ curl --include --silent --show-error -X POST -H 'Content-Type: application/json' --data '{"title":"Mathilda","author":"000000000000000000000000","year":1959,"genre":"fiction"}' http://127.0.0.1:53216/api/books
-HTTP/1.1 400 Bad Request
+```http
+HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
 Access-Control-Expose-Headers: X-Total-Count
 Content-Type: application/json; charset=utf-8
-Content-Length: 37
-ETag: W/"25-Nwge0pawUHtBhJ9AsZiDlEY5/04"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Content-Length: 590
+ETag: W/"24e-FEv3L3X4BtDNlcgRwx5s3jf7t8A"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"Choose an existing author"}
+[{"name":"Carl Sagan","born":1934,"createdAt":"2026-12-07T10:44:08.982Z","updatedAt":"2026-12-07T10:44:08.982Z","id":"6b168df84d8ae3d5289b368e"},{"name":"J.R.R. Tolkien","born":1892,"createdAt":"2026-12-07T10:44:08.982Z","updatedAt":"2026-12-07T10:44:08.982Z","id":"6b168df84d8ae3d5289b368d"},{"name":"Mary Shelley","born":1797,"createdAt":"2026-12-07T10:44:08.982Z","updatedAt":"2026-12-07T10:44:08.982Z","id":"6b168df84d8ae3d5289b368c"},{"name":"Octavia E. Butler","born":1947,"createdAt":"2026-12-07T10:44:08.982Z","updatedAt":"2026-12-07T10:44:08.982Z","id":"6b168df84d8ae3d5289b368f"}]
 ```
 
-### Duplicate title and author
+#### Server sets the book owner
 
-```text
-$ curl --include --silent --show-error -X POST -H 'Content-Type: application/json' --data '{"title":"mATHILDA","author":"6b0de5cc4c640bc27982b94a","year":1959,"genre":"fiction"}' http://127.0.0.1:53216/api/books
-HTTP/1.1 409 Conflict
+```http
+HTTP/1.1 201 Created
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Location: /api/books/6b168e1cf1b8a1d98ee52140
+Content-Type: application/json; charset=utf-8
+Content-Length: 304
+ETag: W/"130-djGJDBk/ee8yjkjvpye0EPo+T9M"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"owner":"6b168df84d8ae3d5289b3689","title":"Authorization check","author":{"name":"Carl Sagan","id":"6b168df84d8ae3d5289b368e"},"year":2025,"genre":"other","read":false,"rating":null,"tags":[],"createdAt":"2026-12-07T10:44:44.868Z","updatedAt":"2026-12-07T10:44:44.868Z","id":"6b168e1cf1b8a1d98ee52140"}
+```
+
+#### Normal user cannot delete an author
+
+```http
+HTTP/1.1 403 Forbidden
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
 Access-Control-Expose-Headers: X-Total-Count
 Content-Type: application/json; charset=utf-8
-Content-Length: 53
-ETag: W/"35-2c1C1g391v7d946dH2ia19VmRmw"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Content-Length: 21
+ETag: W/"15-TLNzmZqKxaTuFdX/dVWWPBu44/c"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"A record with those values already exists"}
+{"error":"Forbidden"}
 ```
 
-### Delete an author with books
+#### Admin cannot delete an author linked to books
 
-```text
-$ curl --include --silent --show-error -X DELETE http://127.0.0.1:53216/api/authors/6b0de5cc4c640bc27982b94a
+```http
 HTTP/1.1 409 Conflict
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
@@ -274,135 +430,98 @@ Access-Control-Expose-Headers: X-Total-Count
 Content-Type: application/json; charset=utf-8
 Content-Length: 55
 ETag: W/"37-D353Pe7P6Ls2vHxJ8x42via4/yc"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Date: Mon, 07 Dec 2026 10:44:44 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
 {"error":"Cannot delete an author who still has books"}
 ```
 
-### Delete a book
+#### First reader statistics
 
-```text
-$ curl --include --silent --show-error -X DELETE http://127.0.0.1:53216/api/books/6b0de5ccfabf63d3b888964c
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 95
+ETag: W/"5f-QKPbVzYt85pojMG2zTBDQF3k5ak"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"total":4,"read":1,"unread":3,"averageRating":4,"byGenre":{"other":1,"fiction":2,"fantasy":1}}
+```
+
+#### Second reader statistics
+
+```http
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 97
+ETag: W/"61-bcP3ZamsgUe5aGea0GC7V4A968M"
+Date: Mon, 07 Dec 2026 10:44:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"total":5,"read":1,"unread":4,"averageRating":5,"byGenre":{"science":2,"fiction":2,"fantasy":1}}
+```
+
+#### Authenticated browser preflight equivalent
+
+```http
 HTTP/1.1 204 No Content
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
+Vary: Origin, Access-Control-Request-Headers
+Access-Control-Allow-Methods: GET,HEAD,PUT,PATCH,POST,DELETE
+Access-Control-Allow-Headers: authorization
 Access-Control-Expose-Headers: X-Total-Count
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Content-Length: 0
+Date: Mon, 07 Dec 2026 10:44:44 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 ```
 
-### Repeat the same deletion
+#### Expired token from a server with JWT_EXPIRES_IN=1s
 
-```text
-$ curl --include --silent --show-error -X DELETE http://127.0.0.1:53216/api/books/6b0de5ccfabf63d3b888964c
-HTTP/1.1 404 Not Found
+```http
+HTTP/1.1 401 Unauthorized
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
 Access-Control-Expose-Headers: X-Total-Count
+WWW-Authenticate: Bearer
 Content-Type: application/json; charset=utf-8
-Content-Length: 26
-ETag: W/"1a-9K7Ys+5Z9m3qczPTmMk82VGBL7g"
-Date: Mon, 30 Nov 2026 21:08:28 GMT
+Content-Length: 35
+ETag: W/"23-5acMW0iwqotvKDNixkkFKwa08HY"
+Date: Mon, 07 Dec 2026 10:45:38 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"error":"Book not found"}
+{"error":"Authentication required"}
 ```
 
-## MongoDB inspection
+#### Original token after client logout
 
-The book stores its author as an ObjectId. The author document holds the name. The compound title and author index is unique and uses a case-insensitive collation.
-
-```text
-$ mongosh "mongodb://127.0.0.1:53215/readinglist_test" --quiet --eval "db.books.findOne()"
-{
-  _id: ObjectId('6b0de5cc4c640bc27982b94e'),
-  title: 'Frankenstein',
-  author: ObjectId('6b0de5cc4c640bc27982b94a'),
-  year: 1818,
-  genre: 'fiction',
-  read: true,
-  rating: 4,
-  tags: [ 'classic' ],
-  __v: 0,
-  createdAt: ISODate('2026-11-30T21:08:28.117Z'),
-  updatedAt: ISODate('2026-11-30T21:08:28.117Z')
-}
-
-$ mongosh "mongodb://127.0.0.1:53215/readinglist_test" --quiet --eval "db.authors.findOne()"
-{
-  _id: ObjectId('6b0de5cc4c640bc27982b94a'),
-  name: 'Mary Shelley',
-  born: 1797,
-  __v: 0,
-  createdAt: ISODate('2026-11-30T21:08:28.114Z'),
-  updatedAt: ISODate('2026-11-30T21:08:28.114Z')
-}
-
-$ mongosh "mongodb://127.0.0.1:53215/readinglist_test" --quiet --eval "db.books.getIndexes()"
-[
-  { v: 2, key: { _id: 1 }, name: '_id_' },
-  {
-    v: 2,
-    key: { title: 1, author: 1 },
-    name: 'title_1_author_1',
-    unique: true,
-    collation: {
-      locale: 'en',
-      caseLevel: false,
-      caseFirst: 'off',
-      strength: 2,
-      numericOrdering: false,
-      alternate: 'non-ignorable',
-      maxVariable: 'punct',
-      normalization: false,
-      backwards: false,
-      version: '57.1'
-    }
-  }
-]
-
-```
-
-### Statistics after an API restart
-
-```text
-$ curl --include --silent --show-error -X GET http://127.0.0.1:53216/api/stats
+```http
 HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
 Vary: Origin
 Access-Control-Expose-Headers: X-Total-Count
 Content-Type: application/json; charset=utf-8
-Content-Length: 99
-ETag: W/"63-2vCLMNaztEVebZGZhH4D935bNRE"
-Date: Mon, 30 Nov 2026 21:08:29 GMT
+Content-Length: 155
+ETag: W/"9b-QKxxYeYNbttDmclVRyWIYM8jevE"
+Date: Mon, 07 Dec 2026 10:45:38 GMT
 Connection: keep-alive
 Keep-Alive: timeout=5
 
-{"total":8,"read":2,"unread":6,"averageRating":4.5,"byGenre":{"fiction":4,"fantasy":2,"science":2}}
-```
-
-### Book after direct deletion of its author
-
-```text
-$ curl --include --silent --show-error -X GET http://127.0.0.1:53216/api/books/6b0de5cc4c640bc27982b94e
-HTTP/1.1 200 OK
-X-Powered-By: Express
-Access-Control-Allow-Origin: http://localhost:5173
-Vary: Origin
-Access-Control-Expose-Headers: X-Total-Count
-Content-Type: application/json; charset=utf-8
-Content-Length: 220
-ETag: W/"dc-zZsG656yBPaJ9CWyQ6pQ/KdLHJA"
-Date: Mon, 30 Nov 2026 21:08:29 GMT
-Connection: keep-alive
-Keep-Alive: timeout=5
-
-{"title":"Frankenstein","author":null,"year":1818,"genre":"fiction","read":true,"rating":4,"tags":["classic"],"createdAt":"2026-11-30T21:08:28.117Z","updatedAt":"2026-11-30T21:08:29.066Z","id":"6b0de5cc4c640bc27982b94e"}
+{"email":"reader1@example.com","role":"user","createdAt":"2026-12-07T10:44:08.980Z","updatedAt":"2026-12-07T10:44:08.980Z","id":"6b168df84d8ae3d5289b3689"}
 ```

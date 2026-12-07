@@ -1,13 +1,25 @@
 const apiBase = (import.meta.env.VITE_API_URL || 'http://localhost:3000').replace(/\/+$/, '');
 
+let token = null;
+let onUnauthorized = null;
+
+export function setRequestSession(value, handler) {
+  token = value;
+  onUnauthorized = handler;
+}
+
 export async function request(path, { method = 'GET', body, signal, withTotal = false } = {}) {
-  const options = { method, signal };
+  const sentToken = token;
+  const headers = {};
+  if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
+  const options = { method, signal, headers };
   if (body !== undefined) {
-    options.headers = { 'Content-Type': 'application/json' };
+    headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(body);
   }
 
   const response = await fetch(`${apiBase}/api${path}`, options);
+  if (response.status === 401 && sentToken && sentToken === token) onUnauthorized?.();
   if (response.status === 204) return undefined;
 
   let data;

@@ -1,3 +1,5 @@
+import bcrypt from 'bcrypt';
+import { User } from './models/User.js';
 import mongoose from 'mongoose';
 import { Author } from './models/Author.js';
 import { Book } from './models/Book.js';
@@ -23,15 +25,28 @@ const books = [
 const mongoUri = process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/readinglist';
 
 try {
+  const password = process.env.SEED_PASSWORD;
+  if (!password || password.length < 8 || Buffer.byteLength(password) > 72) {
+    throw new Error('SEED_PASSWORD must have at least 8 characters and at most 72 bytes.');
+  }
+  const passwordHash = await bcrypt.hash(password, 12);
   await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 3000 });
-  await Promise.all([Author.init(), Book.init()]);
+  await Promise.all([Author.init(), Book.init(), User.init()]);
   await Book.deleteMany({});
   await Author.deleteMany({});
+  await User.deleteMany({});
+  await Book.syncIndexes();
+
+  const users = await User.create([
+    { email: 'reader1@example.com', passwordHash },
+    { email: 'reader2@example.com', passwordHash },
+    { email: 'admin@example.com', passwordHash, role: 'admin' }
+  ]);
 
   const insertedAuthors = await Author.insertMany(authors);
   const authorIds = new Map(insertedAuthors.map((author) => [author.name, author._id]));
   const insertedBooks = await Book.insertMany(
-    books.map((book) => ({ ...book, author: authorIds.get(book.author) }))
+    books.map((book, index) => ({ ...book, author: authorIds.get(book.author), owner: users[index < 3 ? 0 : 1]._id }))
   );
   console.log(`Inserted ${insertedAuthors.length} authors and ${insertedBooks.length} books.`);
 } catch (error) {

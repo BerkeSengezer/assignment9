@@ -18,13 +18,22 @@ export function AuthProvider({ children }) {
   const [session, setSession] = useState(readSession);
   const [message, setMessage] = useState('');
   const [checking, setChecking] = useState(() => Boolean(session));
+  const [sessionError, setSessionError] = useState('');
+  const [sessionAttempt, setSessionAttempt] = useState(0);
   const token = session?.token ?? null;
+
+  function retrySession() {
+    setSessionError('');
+    setChecking(true);
+    setSessionAttempt((previous) => previous + 1);
+  }
 
   function logout(reason = '') {
     setRequestSession(null, null);
     localStorage.removeItem(storageKey);
     setSession(null);
     setChecking(false);
+    setSessionError('');
     setMessage(reason);
   }
 
@@ -39,12 +48,12 @@ export function AuthProvider({ children }) {
       localStorage.setItem(storageKey, JSON.stringify(saved));
       setSession(saved);
     }).catch((error) => {
-      if (!controller.signal.aborted) setMessage(error.message);
+      if (!controller.signal.aborted && error.status !== 401) setSessionError(error.message);
     }).finally(() => {
       if (!controller.signal.aborted) setChecking(false);
     });
     return () => controller.abort();
-  }, [token]);
+  }, [token, sessionAttempt]);
 
   async function login(fields) {
     const saved = await authApi.login(fields);
@@ -55,7 +64,7 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider value={{
-      token, user: session?.user ?? null, checking, message, login, register: authApi.register, logout
+      token, user: session?.user ?? null, checking, sessionError, retrySession, message, login, register: authApi.register, logout
     }}>
       {children}
     </AuthContext.Provider>

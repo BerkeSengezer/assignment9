@@ -30,7 +30,9 @@ export async function request(path, { method = 'GET', body, signal, withTotal = 
   }
   if (!response.ok) {
     const details = Array.isArray(data?.details) ? data.details : [];
-    throw new Error([data?.error ?? `Request failed (${response.status})`, ...details].join(' '));
+    const error = new Error([data?.error ?? `Request failed (${response.status})`, ...details].join(' '));
+    error.status = response.status;
+    throw error;
   }
   if (withTotal) return { books: data, total: Number(response.headers.get('X-Total-Count') ?? data.length) };
   return data;

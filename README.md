@@ -50,7 +50,7 @@ Books from the earlier assignment have no assigned owner and are hidden until as
 
 ## Reasoning
 
-1. **Order.** I moved CORS after authentication in a temporary copy. A protected `OPTIONS /api/books` request received 401 with no CORS headers because preflight carries the header name it wants to use, rather than an actual bearer token. The browser UI reported “Failed to fetch” in this copy, where the public login response also lacked CORS headers.
+1. **Order.** I moved CORS after authentication in a temporary copy. A protected `OPTIONS /api/books` request received 401 with no CORS headers because preflight carries the header name it wants to use, rather than an actual bearer token. The browser UI reported “Failed to fetch” in this copy, where the public login response also lacked CORS headers. The console message was unavailable in this run.
 2. **Hashing.** On this Mac one bcrypt hash took 48 ms at cost 10 and 762 ms at cost 14. That is about 16 times more work per guess, and the server also pays more for each real password check. A plain SHA-256 hash is designed to be fast and gives much less resistance to offline password guessing.
 3. **Tampering.** I changed a local test token’s role from `user` to `admin` and kept the original signature. The API returned 401 because HS256 verification covers the payload, and the original signature no longer matched. In the same test, `jwt.decode` returned the changed role because it reads claims without checking the signature.
 4. **Status codes.** A request to `/api/me` without a token gets 401 because identity is missing. A logged-in reader deleting an author gets 403 because the action requires a privileged role. A book from another account gets the same 404 as a missing book so readers cannot tell those cases apart.
@@ -65,6 +65,12 @@ Books from the earlier assignment have no assigned owner and are hidden until as
 - Verification allows only HS256. Invalid signatures and malformed tokens produce `JsonWebTokenError`, and expiry produces `TokenExpiredError`. The short-lived token in the test came from a second server with `JWT_EXPIRES_IN=1s`. [jsonwebtoken documentation](https://github.com/auth0/node-jsonwebtoken)
 - `WWW-Authenticate: Bearer` tells a client which authentication scheme it can use after a 401. [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750#section-3)
 - A refresh token is a separate credential used to obtain a new access token. This app has a single access token and requires sign-in after expiry. [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-1.5)
+
+## Challenges
+
+- The earlier title-and-author index was global. After adding owners, the database had to replace that index before different readers could save the same book.
+- The client needed the saved token before making its first request after reload. It now checks the account first and offers a retry if that check fails temporarily.
+- Author editing sends a null birth year when the field is cleared. The schema needed to accept null while still validating any year provided.
 
 ## Test evidence
 

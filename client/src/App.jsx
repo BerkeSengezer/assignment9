@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createBook, deleteBook, editBook, listBooks, readStats, replaceBook } from './api/books.js';
-import { createAuthor, deleteAuthor, listAuthors } from './api/authors.js';
+import { createAuthor, deleteAuthor, editAuthor, listAuthors } from './api/authors.js';
+import { useAuth } from './AuthContext.jsx';
 import Authors from './Authors.jsx';
 import Filters from './Filters.jsx';
 import BookForm from './BookForm.jsx';
@@ -11,6 +12,7 @@ const initialFilters = { q: '', genre: '', read: '', author: '', tag: '', sort: 
 const pageSize = 10;
 
 export default function App() {
+  const { user, logout } = useAuth();
   const [filters, setFilters] = useState(initialFilters);
   const [books, setBooks] = useState(null);
   const [page, setPage] = useState(1);
@@ -89,9 +91,12 @@ export default function App() {
   return (
     <main>
       <h1>Reading List</h1>
+      <p>{user.email} ({user.role})</p>
+      <button type="button" onClick={() => logout()}>Log out</button>
       <Stats data={stats} error={statsError} />
       {saveError && <p role="alert">{saveError}</p>}
-      <Authors authors={authors} error={authorError} busy={busy}
+      <Authors authors={authors} error={authorError} busy={busy} isAdmin={user.role === 'admin'}
+        onEdit={(id, fields, onSuccess) => makeChange(() => editAuthor(id, fields), onSuccess)}
         onAdd={(fields, onSuccess) => makeChange(() => createAuthor(fields), onSuccess)}
         onDelete={(id) => makeChange(() => deleteAuthor(id), () => {
           if (filters.author === id) {

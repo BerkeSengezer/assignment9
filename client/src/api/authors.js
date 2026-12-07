@@ -11,3 +11,7 @@ export function createAuthor(body) {
 export function deleteAuthor(id) {
   return request(`/authors/${id}`, { method: 'DELETE' });
 }
+
+export function editAuthor(id, body) {
+  return request(`/authors/${id}`, { method: 'PATCH', body });
+}

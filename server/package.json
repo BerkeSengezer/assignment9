@@ -4,7 +4,8 @@
   "scripts": {
     "start": "node --env-file=.env index.js",
     "dev": "node --env-file=.env --watch index.js",
-    "seed": "node --env-file=.env seed.js"
+    "seed": "node --env-file=.env seed.js",
+    "seed-admin": "node --env-file=.env seed-admin.js"
   },
   "type": "module",
   "private": true,
